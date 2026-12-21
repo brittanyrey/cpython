@@ -350,7 +350,8 @@ builtin___lazy_import___impl(PyObject *module, PyObject *name,
     }
 
     PyObject *res = _PyImport_LazyImportModuleLevelObject(
-        tstate, name, builtins, globals, locals, fromlist, level);
+        tstate, name, builtins, globals, locals, fromlist, level,
+        _Py_LAZY_IMPORT_BIND_DEFAULT);
     Py_DECREF(builtins);
     return res;
 }

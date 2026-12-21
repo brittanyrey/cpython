@@ -12,6 +12,7 @@ import tempfile
 import os
 import contextlib
 
+from pathlib import Path
 from test import support
 from test.support.script_helper import assert_python_ok, assert_python_failure
 
@@ -35,6 +36,107 @@ class LazyImportTestCase(unittest.TestCase):
         sys.set_lazy_imports_filter(self.lazy_imports_filter)
         sys.set_lazy_imports(self.lazy_imports)
         sys.lazy_modules.clear()
+
+
+@support.requires_subprocess()
+class BareDottedCollisionTests(unittest.TestCase):
+    def check(self, code, *, init="def child(): pass\n"):
+        with tempfile.TemporaryDirectory() as root:
+            pkg = Path(root, "collision_pkg")
+            pkg.mkdir()
+            (pkg / "__init__.py").write_text(init, encoding="utf-8")
+            (pkg / "child.py").touch()
+            (pkg / "sibling.py").touch()
+            assert_python_ok("-X", "lazy_imports=all", "-c",
+                             textwrap.dedent(code), __cwd=root, __isolated=False)
+
+    def test_bare_import_replaces_package_attribute_lazily(self):
+        for later_import in ("", "import collision_pkg.child as alias"):
+            with self.subTest(later_import=later_import):
+                self.check(f"""
+                    import sys
+                    import collision_pkg.child
+                    import collision_pkg.sibling
+                    {later_import}
+                    assert "collision_pkg" not in sys.modules
+                    assert collision_pkg.__name__ == "collision_pkg"
+                    assert "collision_pkg.child" not in sys.modules
+                    child = collision_pkg.child
+                    assert child is sys.modules.get("collision_pkg.child"), child
+                    assert "collision_pkg.sibling" not in sys.modules
+                """)
+
+    def test_cached_bare_import_with_monitoring(self):
+        self.check("""
+            import marshal
+            import sys
+
+            # Force EXTENDED_ARG on both the import and the store.
+            prefix = ''.join(f'name{i} = 0\\n' for i in range(260))
+            source = prefix + 'global collision_pkg\\nimport collision_pkg.child\\n'
+            code = marshal.loads(marshal.dumps(compile(source, '<test>', 'exec')))
+            monitoring = sys.monitoring
+            monitoring.use_tool_id(3, 'lazy import test')
+            monitoring.register_callback(3, monitoring.events.INSTRUCTION,
+                                         lambda *args: None)
+            monitoring.set_local_events(3, code, monitoring.events.INSTRUCTION)
+            namespace = {}
+            exec(code, namespace)
+            pkg = namespace['collision_pkg']
+            assert 'collision_pkg.child' not in sys.modules
+            assert pkg.child is sys.modules.get('collision_pkg.child')
+        """)
+
+    def test_bare_import_replaces_warmed_package_attribute(self):
+        self.check("""
+            import sys
+            import collision_pkg as pkg
+
+            def child():
+                return pkg.child
+
+            for _ in range(100):
+                assert callable(child())
+            import collision_pkg.child
+            assert "collision_pkg.child" not in sys.modules
+            value = child()
+            assert value is sys.modules.get("collision_pkg.child"), value
+        """)
+
+    def test_assignment_in_package_after_own_bare_import_wins(self):
+        self.check("""
+            import collision_pkg
+            assert collision_pkg.child == "replacement"
+        """, init='def child(): pass\nimport collision_pkg.child\nchild = "replacement"\n')
+
+    def test_later_assignment_wins(self):
+        self.check("""
+            import sys
+            import collision_pkg.child
+            import collision_pkg as pkg
+            pkg.child = "replacement"
+            assert collision_pkg.child == "replacement"
+            assert "collision_pkg.child" not in sys.modules
+        """)
+
+    def test_from_import_still_uses_package_attribute(self):
+        self.check("""
+            import sys
+            from collision_pkg import child
+            assert callable(child)
+            assert "collision_pkg.child" not in sys.modules
+        """)
+
+    def test_aliased_import_does_not_rebind_until_used(self):
+        self.check("""
+            import sys
+            import collision_pkg as pkg
+            import collision_pkg.child as child
+            assert callable(pkg.child)
+            assert "collision_pkg.child" not in sys.modules
+            value = child
+            assert value is sys.modules["collision_pkg.child"]
+        """)
 
 
 class LazyImportTests(LazyImportTestCase):
