@@ -1,3 +1,4 @@
-Lazy imports no longer report a potentially incorrect declaration location
-when a package attribute triggers a submodule import. The traceback
-still shows the access and the import failure.
+Lazy imports no longer report another module's declaration location when
+several modules lazily import the same submodule and a package attribute
+triggers its import. The traceback still shows the access and the import
+failure.

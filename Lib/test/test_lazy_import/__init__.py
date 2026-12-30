@@ -890,6 +890,33 @@ class ErrorHandlingTests(LazyImportTestCase):
         """)
         assert_python_ok("-c", code)
 
+    def test_shared_submodule_keeps_unambiguous_declaration(self):
+        code = textwrap.dedent("""
+            import traceback
+
+            def declaration(namespace):
+                try:
+                    exec(compile('xml.missing', 'access.py', 'exec'),
+                         namespace)
+                except ModuleNotFoundError as exc:
+                    if exc.__cause__ is None:
+                        return None
+                    tb = traceback.extract_tb(exc.__cause__.__traceback__)
+                    return tb[-1].filename, tb[-1].lineno
+                raise AssertionError('ModuleNotFoundError was not raised')
+
+            A, helper = {}, {}
+            exec(compile('lazy import xml.missing', 'A.py', 'exec'), A)
+            exec('import xml', helper)
+            assert declaration(A) == ('A.py', 1), declaration(A)
+            assert declaration(helper) == ('A.py', 1), declaration(helper)
+
+            # Other code is ambiguous even when its filename matches.
+            exec(compile('\\nlazy import xml.missing', 'A.py', 'exec'), {})
+            assert declaration(A) is None, declaration(A)
+        """)
+        assert_python_ok("-c", code)
+
     def test_missing_lazy_submodule_raises_module_not_found_error(self):
         """Accessing a nonexistent lazy submodule via parent attr raises ModuleNotFoundError."""
         code = textwrap.dedent("""
@@ -978,13 +1005,10 @@ class ErrorHandlingTests(LazyImportTestCase):
             except ValueError as e:
                 assert str(e) == 'This module always fails to import', e
                 notes = getattr(e, '__notes__', ())
-                if {aliased!r}:
-                    assert any(
-                        note.startswith("lazy import of '{name}' declared in ")
-                        for note in notes
-                    ), notes
-                else:
-                    assert not notes, notes
+                assert any(
+                    note.startswith("lazy import of '{name}' declared in ")
+                    for note in notes
+                ), notes
                 assert (e.__cause__ is not None) is {name.endswith('_cause')}
                 assert (e.__context__ is not None) is {name.endswith('_context')}
                 assert e.__suppress_context__ is {not name.endswith('_context')}
@@ -1038,8 +1062,6 @@ class ErrorHandlingTests(LazyImportTestCase):
                 assert [frame.name for frame in frames] == ["<module>", "<module>"], frames
                 assert frames[0].filename == "<string>", frames
                 assert frames[1].filename.endswith("broken_module.py"), frames
-                assert exc.__cause__ is None, exc.__cause__
-                assert not getattr(exc, '__notes__', ()), exc.__notes__
             else:
                 raise AssertionError("ValueError was not raised")
         """)

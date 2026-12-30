@@ -27,7 +27,10 @@ typedef struct {
     PyCodeObject *lz_code;
     int lz_instr_offset;
     // The root was accessed, so its declared path requires import semantics.
-    int lz_active;
+    uint8_t lz_active;
+    // This declaration replaced one from other code in the pending submodule
+    // table, so its location can mislead other modules.
+    uint8_t lz_ambiguous;
 } PyLazyImportObject;
 
 #define PyLazyImportObject_CAST(op) ((PyLazyImportObject *)(op))
@@ -74,6 +77,7 @@ _PyLazyImport_New(_PyInterpreterFrame *frame, PyObject *builtins,
     m->lz_code = NULL;
     m->lz_instr_offset = -1;
     m->lz_active = 0;
+    m->lz_ambiguous = 0;
 
     if (frame != NULL) {
         m->lz_code = (PyCodeObject *)Py_NewRef(_PyFrame_GetCode(frame));
@@ -496,7 +500,7 @@ lazy_import_resolve_impl(PyThreadState *tstate, PyObject *lazy_import,
         name, fromlist, _PyLong_GetZero()
     );
     if (obj != NULL && name != root->lz_from) {
-        FT_ATOMIC_STORE_INT_RELAXED(root->lz_active, 1);
+        FT_ATOMIC_STORE_UINT8_RELAXED(root->lz_active, 1);
         FT_ATOMIC_STORE_INT_RELAXED(tstate->interp->imports.has_lazy_submodules, 1);
         int package = PyModule_CheckExact(obj) ?
             PyDict_Contains(_PyModule_GetDict(obj), &_Py_ID(__path__)) : 0;
@@ -567,8 +571,8 @@ _PyImport_LoadLazyImportTstate(PyThreadState *tstate, PyObject *lazy_import)
     return lazy_import_resolve_impl(tstate, lazy_import, NULL);
 }
 
-// Resolve a pending child as an aliased import. The shared source can belong
-// to another namespace, so leave the declaration location unset.
+// Resolve a pending child as an aliased import. Keep the declaration location
+// unless several declarations shared the pending entry.
 PyObject *
 _PyLazyImport_LoadChild(PyThreadState *tstate, PyObject *declaration,
                         PyObject *name)
@@ -597,6 +601,11 @@ _PyLazyImport_LoadChild(PyThreadState *tstate, PyObject *declaration,
     if (lz == NULL) {
         return NULL;
     }
+    if (!FT_ATOMIC_LOAD_UINT8_RELAXED(source->lz_ambiguous)) {
+        PyLazyImportObject *child = PyLazyImportObject_CAST(lz);
+        child->lz_code = (PyCodeObject *)Py_XNewRef(source->lz_code);
+        child->lz_instr_offset = source->lz_instr_offset;
+    }
     PyObject *result = _PyImport_LoadLazyImportTstate(tstate, lz);
     Py_DECREF(lz);
     if (result != NULL && PyModule_Check(result) &&
@@ -613,8 +622,23 @@ int
 _PyLazyImport_IsActive(PyObject *declaration)
 {
     assert(PyLazyImport_CheckExact(declaration));
-    return FT_ATOMIC_LOAD_INT_RELAXED(
+    return FT_ATOMIC_LOAD_UINT8_RELAXED(
         PyLazyImportObject_CAST(declaration)->lz_active);
+}
+
+// Record that `declaration` replaced `previous` in the pending submodule
+// table. Declarations from different code make the entry ambiguous.
+void
+_PyLazyImport_NoteReplaced(PyObject *declaration, PyObject *previous)
+{
+    assert(PyLazyImport_CheckExact(declaration));
+    assert(PyLazyImport_CheckExact(previous));
+    PyLazyImportObject *lz = PyLazyImportObject_CAST(declaration);
+    PyLazyImportObject *prev = PyLazyImportObject_CAST(previous);
+    if (lz->lz_code != prev->lz_code ||
+        FT_ATOMIC_LOAD_UINT8_RELAXED(prev->lz_ambiguous)) {
+        FT_ATOMIC_STORE_UINT8_RELAXED(lz->lz_ambiguous, 1);
+    }
 }
 
 // Loading pkg.child can replace a placeholder in pkg.child with the module

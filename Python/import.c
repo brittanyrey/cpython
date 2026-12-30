@@ -4237,9 +4237,16 @@ register_lazy_on_parent(PyThreadState *tstate, PyObject *name, PyObject *source)
         PyObject *value = cached != NULL && cached != Py_None ? Py_None : source;
         int err = -1;
         if (submodules != NULL && !PyErr_Occurred()) {
-            err = source == Py_None ?
-                PyDict_SetDefaultRef(submodules, child, value, NULL) :
-                PyDict_SetItem(submodules, child, value);
+            // Insert first, so concurrent declarations always see each other.
+            PyObject *previous = NULL;
+            err = PyDict_SetDefaultRef(submodules, child, value, &previous);
+            if (err > 0 && source != Py_None && previous != value) {
+                if (value != Py_None && previous != Py_None) {
+                    _PyLazyImport_NoteReplaced(value, previous);
+                }
+                err = PyDict_SetItem(submodules, child, value);
+            }
+            Py_XDECREF(previous);
         }
         Py_XDECREF(cached);
         Py_DECREF(child);

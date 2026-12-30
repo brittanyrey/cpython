@@ -21,6 +21,8 @@ PyAPI_FUNC(PyObject *) _PyLazyImport_New(
 extern PyObject *_PyLazyImport_LoadChild(
     PyThreadState *tstate, PyObject *declaration, PyObject *name);
 extern int _PyLazyImport_IsActive(PyObject *declaration);
+extern void _PyLazyImport_NoteReplaced(PyObject *declaration,
+                                       PyObject *previous);
 
 extern int _PyLazyImport_IsResolving(PyThreadState *tstate, PyObject *op);
 
